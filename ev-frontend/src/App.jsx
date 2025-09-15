@@ -375,7 +375,7 @@
 
 //   return (
 //     <div style={{ display: "grid", gridTemplateColumns: "380px 1fr", height: "100vh" }}>
-      
+
 //       {/* LEFT PANEL */}
 //       <div style={{ padding: 16, borderRight: "1px solid #eee", overflow: "auto" }}>
 //         <h2>⚡ EV Station Finder</h2>
@@ -461,12 +461,471 @@
 
 
 
+// // version 6 with Filters + MCDM Weights Integration
+// // version 6 with Filters + MCDM Weights Integration
+// import { useEffect, useMemo, useState } from "react";
+// import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet";
+// import { api } from "./api";
+// import BookingModal from "./BookingModel";
+// import Modal from "react-modal";
+// import RoutingControl from "./RoutingControl";
+// // import BookingsList from "./BookingList";
 
-// version 6 with Filters + MCDM Weights Integration
+// function toStation(item) {
+//   const e = item.entity ?? item;
+//   const queue = item.queue_length ?? e.queue_length ?? item.criteria?.[3] ?? 0;
+//   const avgMins = e.avg_session_mins ?? 30;
+
+//   return {
+//     id: e.id,
+//     name: e.name,
+//     provider: e.provider,
+//     latitude: e.latitude,
+//     longitude: e.longitude,
+//     price_per_kwh: e.price_per_kwh ?? item.criteria?.[1],
+//     power_kw: e.power_kw ?? item.criteria?.[2],
+//     rating: e.rating ?? item.criteria?.[4],
+//     queue_length: queue,
+//     distance_km: item.distance_km ?? item.criteria?.[0],
+//     score: item.score,
+//     eta_mins: queue * avgMins,
+//     avg_session_mins: avgMins
+//   };
+// }
+
+// export default function App() {
+//   const [lat, setLat] = useState(18.5204);
+//   const [lon, setLon] = useState(73.8567);
+//   const [radius, setRadius] = useState(5);
+//   const [stations, setStations] = useState([]);
+//   const [loading, setLoading] = useState(false);
+//   const [selected, setSelected] = useState(null);
+//   const center = useMemo(() => [lat, lon], [lat, lon]);
+
+//   const [recommendations, setRecommendations] = useState([]);
+//   const [routeFrom, setRouteFrom] = useState(null);
+//   const [routeTo, setRouteTo] = useState(null);
+
+//   const [showBookingModal, setShowBookingModal] = useState(false);
+//   const [bookingStation, setBookingStation] = useState(null);
+
+//   const [showBookingsModal, setShowBookingsModal] = useState(false);
+//   const [myBookings, setMyBookings] = useState([]);
+
+//   // Filters & MCDM weights
+//   const [showFilters, setShowFilters] = useState(false);
+//   const [weights, setWeights] = useState({
+//     distance: 0.4,
+//     price: 0.25,
+//     queue: 0.2,
+//     power: 0.1,
+//     wait: 0.03,
+//     rating: 0.02,
+//   });
+
+//   function getDirections(station) {
+//     if (navigator.geolocation) {
+//       navigator.geolocation.getCurrentPosition((pos) => {
+//         setRouteFrom([pos.coords.latitude, pos.coords.longitude]);
+//         setRouteTo([station.latitude, station.longitude]);
+//       });
+//     } else {
+//       alert("Please enter your location manually.");
+//     }
+//   }
+
+//   // Fetch Top 3 Recommendations (with MCDM weights)
+//   async function fetchRecommendations() {
+//     if (!lat || !lon) {
+//       alert("Location not available yet!");
+//       return;
+//     }
+
+//     try {
+//       const query = new URLSearchParams({
+//         lat,
+//         lon,
+//         radius_km: 10,
+//         top_n: 3,
+//         w_distance: weights.distance,
+//         w_price: weights.price,
+//         w_queue: weights.queue,
+//         w_power: weights.power,
+//         w_wait: weights.wait,
+//         w_rating: weights.rating,
+//       });
+
+//       const res = await fetch(`http://localhost:8000/recommendations/mcdm?${query}`);
+//       const data = await res.json();
+//       setRecommendations(Array.isArray(data) ? data.map(toStation) : []);
+//     } catch (err) {
+//       console.error("Error fetching recommendations:", err);
+//     }
+//   }
+
+//   async function fetchSchedule(stationId) {
+//     try {
+//       const res = await fetch(`http://localhost:8000/schedule-suggestion/${stationId}?arrival_rate_per_hour=4`);
+//       const data = await res.json();
+//       alert(`Expected wait: ${data.expected_wait_minutes} mins\nSuggested start: ${data.suggested_start_utc}`);
+//     } catch (err) {
+//       console.error("Error fetching schedule:", err);
+//     }
+//   }
+
+//   async function fetchStations() {
+//     setLoading(true);
+//     try {
+//       const { data } = await api.get("/stations/nearby", {
+//         params: { lat, lon, radius_km: radius },
+//       });
+//       setStations(Array.isArray(data) ? data.map(toStation) : []);
+//     } catch (err) {
+//       console.error(err);
+//       alert("Failed to fetch stations.");
+//     } finally {
+//       setLoading(false);
+//     }
+//   }
+
+//   function openBookingModal(station) {
+//     setBookingStation(station);
+//     setShowBookingModal(true);
+//   }
+
+//   async function handleBooking(payload) {
+//     try {
+//       await api.post("/bookings", payload);
+//       alert(`Booking successful!\nReport at: ${new Date(payload.start_time).toLocaleString()}`);
+//       fetchStations();
+//       setShowBookingModal(false);
+//     } catch (err) {
+//       console.error("Booking failed:", err.response || err);
+//       alert("Failed to book station. Check console.");
+//     }
+//   }
+
+//   async function fetchMyBookings(userId) {
+//     try {
+//       const { data } = await api.get(`/my-bookings/${userId}`);
+//       setMyBookings(data);
+//       setShowBookingsModal(true);
+//     } catch (err) {
+//       console.error(err);
+//       alert("Failed to fetch bookings.");
+//     }
+//   }
+
+//   function useMyLocation() {
+//     if (navigator.geolocation) {
+//       navigator.geolocation.getCurrentPosition((pos) => {
+//         setLat(pos.coords.latitude);
+//         setLon(pos.coords.longitude);
+//       });
+//     }
+//   }
+
+//   useEffect(() => {
+//     if ("geolocation" in navigator) {
+//       navigator.geolocation.getCurrentPosition(
+//         (pos) => {
+//           setLat(pos.coords.latitude);
+//           setLon(pos.coords.longitude);
+//         },
+//         (err) => {
+//           console.error("Error getting location:", err);
+//         }
+//       );
+//     }
+//   }, []);
+
+//   useEffect(() => {
+//     fetchStations();
+//   }, [lat, lon, radius]);
+
+//   const now = new Date();
+//   const upcomingBookings = myBookings
+//     .filter((b) => new Date(b.end_time) > now)
+//     .sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
+
+//   const pastBookings = myBookings
+//     .filter((b) => new Date(b.end_time) <= now)
+//     .sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
+
+//   return (
+//     <div style={{ display: "grid", gridTemplateColumns: "380px 1fr", height: "100vh" }}>
+//       {/* LEFT PANEL */}
+//       <div style={{ padding: 16, borderRight: "1px solid #eee", overflow: "auto" }}>
+//         <h2>⚡ EV Station Finder</h2>
+
+//         <button
+//           onClick={() => fetchMyBookings("DemoUser")} // Replace with dynamic user
+//           style={{
+//             background: "#20c997",
+//             color: "white",
+//             padding: "10px 14px",
+//             borderRadius: "8px",
+//             border: "none",
+//             cursor: "pointer",
+//             fontWeight: 600,
+//             marginBottom: "12px",
+//           }}
+//         >
+//           📄 My Bookings
+//         </button>
+
+//         <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
+//           <label>
+//             Latitude
+//             <input value={lat} onChange={(e) => setLat(Number(e.target.value))} style={{ width: "100%" }} />
+//           </label>
+//           <label>
+//             Longitude
+//             <input value={lon} onChange={(e) => setLon(Number(e.target.value))} style={{ width: "100%" }} />
+//           </label>
+//           <label>
+//             Radius (km)
+//             <input type="number" min="1" value={radius} onChange={(e) => setRadius(Number(e.target.value))} style={{ width: "100%" }} />
+//           </label>
+
+//           <button onClick={useMyLocation} style={{ background: "#17a2b8", color: "white", padding: 8, borderRadius: 6 }}>
+//             📍 Use My Location
+//           </button>
+
+//           <button onClick={fetchStations} disabled={loading} style={{ background: "#007bff", color: "white", padding: 8, borderRadius: 6 }}>
+//             {loading ? "Loading..." : "🔍 Find Stations"}
+//           </button>
+
+//           <button
+//             onClick={fetchRecommendations}
+//             style={{ background: "#6f42c1", color: "white", padding: "8px 12px", borderRadius: 6, cursor: "pointer" }}
+//           >
+//             ⭐ Top 3 Recommendations
+//           </button>
+
+//           <button
+//             onClick={() => setShowFilters(!showFilters)}
+//             style={{ background: "#343a40", color: "white", padding: "8px 12px", borderRadius: 6, cursor: "pointer" }}
+//           >
+//             {showFilters ? "⬆ Hide Filters" : "⬇ Show Filters"}
+//           </button>
+//         </div>
+
+//         {showFilters && (
+//           <div style={{ background: "#f8f9fa", padding: 10, borderRadius: 8, marginBottom: 12 }}>
+//             <h4>⚙ Preferences</h4>
+//             {Object.keys(weights).map((key) => (
+//               <div key={key} style={{ marginBottom: 8 }}>
+//                 <label>
+//                   {key} ({weights[key]})
+//                   <input
+//                     type="range"
+//                     min="0"
+//                     max="1"
+//                     step="0.01"
+//                     value={weights[key]}
+//                     onChange={(e) => setWeights({ ...weights, [key]: parseFloat(e.target.value) })}
+//                     style={{ width: "100%" }}
+//                   />
+//                 </label>
+//               </div>
+//             ))}
+//           </div>
+//         )}
+
+//         <hr />
+
+//         {/* Recommended Stations */}
+//         {recommendations.length > 0 && (
+//           <>
+//             <h3>⭐ Recommended ({recommendations.length})</h3>
+//             <div style={{ display: "grid", gap: 10, marginBottom: 20 }}>
+//               {recommendations.map((s) => (
+//                 <div key={s.id} style={{ padding: 10, border: "2px solid #6f42c1", borderRadius: 10, background: "#f8f5ff" }}>
+//                   <div style={{ fontWeight: 600 }}>{s.name}</div>
+//                   <div style={{ fontSize: 12, color: "#666" }}>{s.provider}</div>
+//                   <div style={{ fontSize: 12, marginTop: 4 }}>
+//                     {s.distance_km?.toFixed(2)} km · ₹{s.price_per_kwh}/kWh · {s.power_kw} kW · ⭐ {s.rating ?? "-"}
+//                     <br />
+//                     Queue: {s.queue_length ?? 0} · ETA: {s.eta_mins ?? "N/A"} mins
+//                   </div>
+//                   <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" }}>
+//                     <button onClick={() => openBookingModal(s)} style={{ background: "#28a745", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
+//                       ✅ Book Now
+//                     </button>
+//                     <button onClick={() => getDirections(s)} style={{ background: "#ff5722", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
+//                       🛣 Get Directions
+//                     </button>
+//                   </div>
+//                 </div>
+//               ))}
+//             </div>
+//           </>
+//         )}
+
+//         {/* All Stations */}
+//         <h3>📍 Stations ({stations.length})</h3>
+//         <div style={{ display: "grid", gap: 10 }}>
+//           {stations.map((s) => (
+//             <div
+//               key={s.id}
+//               onClick={() => setSelected(s)}
+//               style={{
+//                 padding: 10,
+//                 border: "1px solid #ddd",
+//                 borderRadius: 10,
+//                 cursor: "pointer",
+//                 background: selected?.id === s.id ? "#f0f8ff" : "white"
+//               }}
+//             >
+//               <div style={{ fontWeight: 600 }}>{s.name}</div>
+//               <div style={{ fontSize: 12, color: "#666" }}>{s.provider}</div>
+//               <div style={{ fontSize: 12, marginTop: 4 }}>
+//                 {s.distance_km?.toFixed(2)} km · ₹{s.price_per_kwh}/kWh · {s.power_kw} kW · ⭐ {s.rating ?? "-"}
+//                 <br />
+//                 Queue: {s.queue_length ?? 0} · ETA: {s.eta_mins ?? "N/A"} mins
+//               </div>
+//               <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" }}>
+//                 <button onClick={() => openBookingModal(s)} style={{ background: "#28a745", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
+//                   ✅ Book Now
+//                 </button>
+//                 <button onClick={() => getDirections(s)} style={{ background: "#ff5722", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
+//                   🛣 Get Directions
+//                 </button>
+//               </div>
+//             </div>
+//           ))}
+//         </div>
+//       </div>
+
+//       {/* MAP */}
+//       <div>
+//         <MapContainer center={center} zoom={12} style={{ height: "100%", width: "100%" }}>
+//           <TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+//           <Marker position={center}>
+//             <Popup>
+//               <b>Your Location</b><br />({lat}, {lon})
+//             </Popup>
+//           </Marker>
+
+//           {stations.map((s) => (
+//             <Marker key={s.id} position={[s.latitude, s.longitude]}>
+//               <Popup>
+//                 <b>{s.name}</b><br />
+//                 {s.provider}<br />
+//                 Queue: {s.queue_length ?? 0}<br />
+//                 Price: {s.price_per_kwh} /kWh<br />
+//                 Power: {s.power_kw} kW<br />
+//                 ⭐ {s.rating ?? "-"}<br />
+//                 <button onClick={() => openBookingModal(s)}>Book Now</button>
+//               </Popup>
+//             </Marker>
+//           ))}
+
+//           {routeFrom && routeTo && <RoutingControl from={routeFrom} to={routeTo} />}
+//         </MapContainer>
+//       </div>
+
+//       {/* Booking Modal */}
+//       {bookingStation && (
+//         <BookingModal
+//           isOpen={showBookingModal}
+//           onClose={() => setShowBookingModal(false)}
+//           station={bookingStation}
+//           onBook={handleBooking}
+//         />
+//       )}
+
+//       {/* My Bookings Modal */}
+//       <Modal
+//         isOpen={showBookingsModal}
+//         onRequestClose={() => setShowBookingsModal(false)}
+//         contentLabel="My Bookings"
+//         style={{
+//           overlay: { backgroundColor: "rgba(0, 0, 0, 0.6)", zIndex: 10000 },
+//           content: {
+//             top: "50%",
+//             left: "50%",
+//             right: "auto",
+//             bottom: "auto",
+//             transform: "translate(-50%, -50%)",
+//             width: "600px",
+//             padding: "25px",
+//             borderRadius: "12px",
+//             background: "#f8f9fa"
+//           }
+//         }}
+//       >
+//         <h2 style={{ textAlign: "center", color: "#007bff", fontWeight: 700 }}>📋 My Bookings</h2>
+//         <hr />
+
+//         <h3 style={{ color: "green" }}>🔔 Upcoming</h3>
+//         {upcomingBookings.length === 0 ? (
+//           <p>No upcoming bookings found.</p>
+//         ) : (
+//           upcomingBookings.map((b) => (
+//             <div key={b.booking_id} style={{
+//               padding: "12px",
+//               marginBottom: "8px",
+//               background: "white",
+//               borderRadius: "8px",
+//               boxShadow: "0 4px 8px rgba(0,0,0,0.1)",
+//               display: "grid",
+//               gridTemplateColumns: "1fr 1fr 1fr"
+//             }}>
+//               <div><b>Station:</b> {b.station_name}</div>
+//               <div><b>Start:</b> {new Date(b.start_time).toLocaleString()}</div>
+//               <div><b>Status:</b> <span style={{ color: "#28a745" }}>{b.status}</span></div>
+//             </div>
+//           ))
+//         )}
+
+//         <h3 style={{ color: "#555", marginTop: "20px" }}>📚 Past</h3>
+//         {pastBookings.length === 0 ? (
+//           <p>No past bookings found.</p>
+//         ) : (
+//           pastBookings.map((b) => (
+//             <div key={b.booking_id} style={{
+//               padding: "12px",
+//               marginBottom: "8px",
+//               background: "white",
+//               borderRadius: "8px",
+//               boxShadow: "0 4px 8px rgba(0,0,0,0.1)",
+//               display: "grid",
+//               gridTemplateColumns: "1fr 1fr 1fr"
+//             }}>
+//               <div><b>Station:</b> {b.station_name}</div>
+//               <div><b>Start:</b> {new Date(b.start_time).toLocaleString()}</div>
+//               <div><b>Status:</b> <span style={{ color: "#555" }}>{b.status}</span></div>
+//             </div>
+//           ))
+//         )}
+//       </Modal>
+//     </div>
+//   );
+// }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+//UI version 1 -same to previous but slightly better
+
 import { useEffect, useMemo, useState } from "react";
 import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet";
 import { api } from "./api";
-import BookingModal from "./BookingModel"; 
+import BookingModal from "./Components/BookingModel";
 import Modal from "react-modal";
 import RoutingControl from "./RoutingControl";
 
@@ -493,7 +952,7 @@ function toStation(item) {
 }
 
 export default function App() {
-  const [lat, setLat] = useState(18.5204); 
+  const [lat, setLat] = useState(18.5204);
   const [lon, setLon] = useState(73.8567);
   const [radius, setRadius] = useState(5);
   const [stations, setStations] = useState([]);
@@ -511,7 +970,6 @@ export default function App() {
   const [showBookingsModal, setShowBookingsModal] = useState(false);
   const [myBookings, setMyBookings] = useState([]);
 
-  // Filters & MCDM weights
   const [showFilters, setShowFilters] = useState(false);
   const [weights, setWeights] = useState({
     distance: 0.4,
@@ -533,13 +991,11 @@ export default function App() {
     }
   }
 
-  // Fetch Top 3 Recommendations (with MCDM weights)
   async function fetchRecommendations() {
     if (!lat || !lon) {
       alert("Location not available yet!");
       return;
     }
-
     try {
       const query = new URLSearchParams({
         lat,
@@ -553,26 +1009,11 @@ export default function App() {
         w_wait: weights.wait,
         w_rating: weights.rating,
       });
-
       const res = await fetch(`http://localhost:8000/recommendations/mcdm?${query}`);
       const data = await res.json();
       setRecommendations(Array.isArray(data) ? data.map(toStation) : []);
     } catch (err) {
       console.error("Error fetching recommendations:", err);
-    }
-  }
-
-  async function fetchSchedule(stationId) {
-    try {
-      const res = await fetch(
-        `http://localhost:8000/schedule-suggestion/${stationId}?arrival_rate_per_hour=4`
-      );
-      const data = await res.json();
-      alert(
-        `Expected wait: ${data.expected_wait_minutes} mins\nSuggested start: ${data.suggested_start_utc}`
-      );
-    } catch (err) {
-      console.error("Error fetching schedule:", err);
     }
   }
 
@@ -598,7 +1039,7 @@ export default function App() {
 
   async function handleBooking(payload) {
     try {
-      const res = await api.post("/bookings", payload);
+      await api.post("/bookings", payload);
       alert(`Booking successful!\nReport at: ${new Date(payload.start_time).toLocaleString()}`);
       fetchStations();
       setShowBookingModal(false);
@@ -635,9 +1076,7 @@ export default function App() {
           setLat(pos.coords.latitude);
           setLon(pos.coords.longitude);
         },
-        (err) => {
-          console.error("Error getting location:", err);
-        }
+        (err) => console.error("Error getting location:", err)
       );
     }
   }, []);
@@ -648,82 +1087,92 @@ export default function App() {
 
   const now = new Date();
   const upcomingBookings = myBookings
-    .filter(b => new Date(b.end_time) > now)
-    .sort((a, b) => new Date(b.start_time) - new Date(a.start_time));
+    .filter((b) => new Date(b.end_time) > now)
+    .sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
+
   const pastBookings = myBookings
-    .filter(b => new Date(b.end_time) <= now)
+    .filter((b) => new Date(b.end_time) <= now)
     .sort((a, b) => new Date(a.start_time) - new Date(b.start_time));
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "380px 1fr", height: "100vh" }}>
+    <div className="grid grid-cols-[380px_1fr] h-screen overflow-hidden">
       {/* LEFT PANEL */}
-      <div style={{ padding: 16, borderRight: "1px solid #eee", overflow: "auto" }}>
-        <h2>⚡ EV Station Finder</h2>
+      <div className="p-4 border-r border-gray-200 overflow-auto bg-gray-50">
+        <h2 className="text-2xl font-bold mb-4 text-indigo-600">⚡ EV Station Finder</h2>
 
         <button
           onClick={() => fetchMyBookings("DemoUser")}
-          style={{ background: "#ffc107", color: "white", padding: 8, borderRadius: 6, marginBottom: 12 }}
+          className="w-full mb-4 py-2 px-3 bg-green-500 text-white font-semibold rounded-lg hover:bg-green-600 transition-colors"
         >
           📄 My Bookings
         </button>
 
-        <div style={{ display: "grid", gap: 8, marginBottom: 12 }}>
-          <label>
+        <div className="grid gap-3 mb-4">
+          <label className="flex flex-col text-gray-700 font-medium">
             Latitude
-            <input value={lat} onChange={(e) => setLat(Number(e.target.value))} style={{ width: "100%" }} />
-          </label>
-          <label>
-            Longitude
-            <input value={lon} onChange={(e) => setLon(Number(e.target.value))} style={{ width: "100%" }} />
-          </label>
-          <label>
-            Radius (km)
-            <input type="number" min="1" value={radius} onChange={(e) => setRadius(Number(e.target.value))} style={{ width: "100%" }} />
+            <input
+              value={lat}
+              onChange={(e) => setLat(Number(e.target.value))}
+              className="mt-1 p-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
           </label>
 
-          <button onClick={useMyLocation} style={{ background: "#17a2b8", color: "white", padding: 8, borderRadius: 6 }}>
+          <label className="flex flex-col text-gray-700 font-medium">
+            Longitude
+            <input
+              value={lon}
+              onChange={(e) => setLon(Number(e.target.value))}
+              className="mt-1 p-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+          </label>
+
+          <label className="flex flex-col text-gray-700 font-medium">
+            Radius (km)
+            <input
+              type="number"
+              min="1"
+              value={radius}
+              onChange={(e) => setRadius(Number(e.target.value))}
+              className="mt-1 p-2 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            />
+          </label>
+
+          <button
+            onClick={useMyLocation}
+            className="py-2 px-3 bg-teal-500 text-white rounded-lg hover:bg-teal-600 transition-colors"
+          >
             📍 Use My Location
           </button>
 
-          <button onClick={fetchStations} disabled={loading} style={{ background: "#007bff", color: "white", padding: 8, borderRadius: 6 }}>
+          <button
+            onClick={fetchStations}
+            disabled={loading}
+            className={`py-2 px-3 rounded-lg text-white font-semibold transition-colors ${loading ? "bg-gray-400 cursor-not-allowed" : "bg-blue-500 hover:bg-blue-600"}`}
+          >
             {loading ? "Loading..." : "🔍 Find Stations"}
           </button>
 
           <button
             onClick={fetchRecommendations}
-            style={{
-              background: "#6f42c1",
-              color: "white",
-              padding: "8px 12px",
-              borderRadius: 6,
-              cursor: "pointer"
-            }}
+            className="py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold transition-colors"
           >
             ⭐ Top 3 Recommendations
           </button>
 
-          {/* Toggle Filters */}
           <button
             onClick={() => setShowFilters(!showFilters)}
-            style={{
-              background: "#343a40",
-              color: "white",
-              padding: "8px 12px",
-              borderRadius: 6,
-              cursor: "pointer"
-            }}
+            className="py-2 px-3 rounded-lg bg-gray-800 hover:bg-gray-900 text-white font-semibold transition-colors"
           >
             {showFilters ? "⬆ Hide Filters" : "⬇ Show Filters"}
           </button>
         </div>
 
-        {/* Collapsible Filters */}
         {showFilters && (
-          <div style={{ background: "#f8f9fa", padding: 10, borderRadius: 8, marginBottom: 12 }}>
-            <h4>⚙ Preferences</h4>
+          <div className="bg-white p-3 rounded-lg shadow-md mb-4">
+            <h4 className="font-semibold mb-2 text-gray-800">⚙ Preferences</h4>
             {Object.keys(weights).map((key) => (
-              <div key={key} style={{ marginBottom: 8 }}>
-                <label>
+              <div key={key} className="mb-2">
+                <label className="flex flex-col text-gray-700 font-medium">
                   {key} ({weights[key]})
                   <input
                     type="range"
@@ -732,7 +1181,7 @@ export default function App() {
                     step="0.01"
                     value={weights[key]}
                     onChange={(e) => setWeights({ ...weights, [key]: parseFloat(e.target.value) })}
-                    style={{ width: "100%" }}
+                    className="mt-1 w-full accent-indigo-500"
                   />
                 </label>
               </div>
@@ -740,31 +1189,37 @@ export default function App() {
           </div>
         )}
 
-        <hr />
+        <hr className="my-4 border-gray-300" />
 
         {/* Recommended Stations */}
         {recommendations.length > 0 && (
           <>
-            <h3>⭐ Recommended ({recommendations.length})</h3>
-            <div style={{ display: "grid", gap: 10, marginBottom: 20 }}>
+            <h3 className="text-lg font-semibold text-indigo-600 mb-2">⭐ Recommended ({recommendations.length})</h3>
+            <div className="grid gap-3 mb-4">
               {recommendations.map((s) => (
-                <div key={s.id} style={{ padding: 10, border: "2px solid #6f42c1", borderRadius: 10, background: "#f8f5ff" }}>
-                  <div style={{ fontWeight: 600 }}>{s.name}</div>
-                  <div style={{ fontSize: 12, color: "#666" }}>{s.provider}</div>
-                  <div style={{ fontSize: 12, marginTop: 4 }}>
+                <div
+                  key={s.id}
+                  className="p-3 rounded-xl bg-indigo-50 border-2 border-indigo-400 shadow hover:shadow-lg transition-shadow cursor-pointer"
+                >
+                  <div className="font-semibold">{s.name}</div>
+                  <div className="text-sm text-gray-600">{s.provider}</div>
+                  <div className="text-sm mt-2 text-gray-700">
                     {s.distance_km?.toFixed(2)} km · ₹{s.price_per_kwh}/kWh · {s.power_kw} kW · ⭐ {s.rating ?? "-"}
                     <br />
                     Queue: {s.queue_length ?? 0} · ETA: {s.eta_mins ?? "N/A"} mins
                   </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" }}>
-                    <button onClick={() => openBookingModal(s)} style={{ background: "#28a745", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
+                  <div className="flex flex-col gap-2 mt-3">
+                    <button
+                      onClick={() => openBookingModal(s)}
+                      className="py-1 px-3 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors font-semibold"
+                    >
                       ✅ Book Now
                     </button>
-                    <button onClick={() => getDirections(s)} style={{ background: "#ff5722", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
+                    <button
+                      onClick={() => getDirections(s)}
+                      className="py-1 px-3 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors font-semibold"
+                    >
                       🛣 Get Directions
-                    </button>
-                    <button onClick={() => fetchSchedule(s.id)} style={{ background: "#20c997", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
-                      📅 Get Schedule Suggestion
                     </button>
                   </div>
                 </div>
@@ -774,22 +1229,36 @@ export default function App() {
         )}
 
         {/* All Stations */}
-        <h3>📍 Stations ({stations.length})</h3>
-        <div style={{ display: "grid", gap: 10 }}>
+        <h3 className="text-lg font-semibold text-gray-700 mb-2">📍 Stations ({stations.length})</h3>
+        <div className="grid gap-3">
           {stations.map((s) => (
-            <div key={s.id} onClick={() => setSelected(s)} style={{ padding: 10, border: "1px solid #ddd", borderRadius: 10, cursor: "pointer", background: selected?.id === s.id ? "#f0f8ff" : "white" }}>
-              <div style={{ fontWeight: 600 }}>{s.name}</div>
-              <div style={{ fontSize: 12, color: "#666" }}>{s.provider}</div>
-              <div style={{ fontSize: 12, marginTop: 4 }}>
+            <div
+              key={s.id}
+              onClick={() => setSelected(s)}
+              className={`p-3 rounded-xl border cursor-pointer transition-shadow ${
+                selected?.id === s.id
+                  ? "bg-blue-50 border-blue-400 shadow-lg"
+                  : "bg-white border-gray-200 hover:shadow-md"
+              }`}
+            >
+              <div className="font-semibold">{s.name}</div>
+              <div className="text-sm text-gray-600">{s.provider}</div>
+              <div className="text-sm mt-2 text-gray-700">
                 {s.distance_km?.toFixed(2)} km · ₹{s.price_per_kwh}/kWh · {s.power_kw} kW · ⭐ {s.rating ?? "-"}
                 <br />
                 Queue: {s.queue_length ?? 0} · ETA: {s.eta_mins ?? "N/A"} mins
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginTop: "8px" }}>
-                <button onClick={() => openBookingModal(s)} style={{ background: "#28a745", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
+              <div className="flex flex-col gap-2 mt-3">
+                <button
+                  onClick={() => openBookingModal(s)}
+                  className="py-1 px-3 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors font-semibold"
+                >
                   ✅ Book Now
                 </button>
-                <button onClick={() => getDirections(s)} style={{ background: "#ff5722", color: "white", padding: "6px 10px", borderRadius: "6px", border: "none" }}>
+                <button
+                  onClick={() => getDirections(s)}
+                  className="py-1 px-3 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors font-semibold"
+                >
                   🛣 Get Directions
                 </button>
               </div>
@@ -804,23 +1273,32 @@ export default function App() {
           <TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
           <Marker position={center}>
             <Popup>
-              <b>Your Location</b><br />
+              <b>Your Location</b>
+              <br />
               ({lat}, {lon})
             </Popup>
           </Marker>
+
           {stations.map((s) => (
             <Marker key={s.id} position={[s.latitude, s.longitude]}>
               <Popup>
-                <b>{s.name}</b><br />
-                {s.provider}<br />
-                Queue: {s.queue_length ?? 0}<br />
-                Price: {s.price_per_kwh} /kWh<br />
-                Power: {s.power_kw} kW<br />
-                ⭐ {s.rating ?? "-"}<br />
+                <b>{s.name}</b>
+                <br />
+                {s.provider}
+                <br />
+                Queue: {s.queue_length ?? 0}
+                <br />
+                Price: {s.price_per_kwh} /kWh
+                <br />
+                Power: {s.power_kw} kW
+                <br />
+                ⭐ {s.rating ?? "-"}
+                <br />
                 <button onClick={() => openBookingModal(s)}>Book Now</button>
               </Popup>
             </Marker>
           ))}
+
           {routeFrom && routeTo && <RoutingControl from={routeFrom} to={routeTo} />}
         </MapContainer>
       </div>
@@ -836,18 +1314,73 @@ export default function App() {
       )}
 
       {/* My Bookings Modal */}
-      <Modal isOpen={showBookingsModal} onRequestClose={() => setShowBookingsModal(false)} contentLabel="My Bookings">
-        <h2>📝 My Bookings</h2>
-        <h3 style={{ color: "green" }}>Upcoming</h3>
-        {upcomingBookings.length === 0 && <p>No upcoming bookings.</p>}
-        {upcomingBookings.map(b => (
-          <div key={b.booking_id}>{b.station_name} ({b.status})</div>
-        ))}
-        <h3 style={{ marginTop: 20, color: "#555" }}>Past</h3>
-        {pastBookings.length === 0 && <p>No past bookings.</p>}
-        {pastBookings.map(b => (
-          <div key={b.booking_id}>{b.station_name} ({b.status})</div>
-        ))}
+      <Modal
+        isOpen={showBookingsModal}
+        onRequestClose={() => setShowBookingsModal(false)}
+        contentLabel="My Bookings"
+        className="outline-none"
+        overlayClassName="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-[9999]"
+        style={{
+          content: {
+            position: "relative",
+            inset: "auto",
+            padding: "0",
+            border: "none",
+            borderRadius: "12px",
+            width: "600px",
+            background: "transparent",
+          },
+        }}
+      >
+        <div className="bg-gray-50 rounded-xl p-6 shadow-lg">
+          <h2 className="text-center text-2xl font-bold text-blue-600 mb-4">📋 My Bookings</h2>
+          <hr className="mb-4" />
+
+          <h3 className="text-green-600 font-semibold mb-2">🔔 Upcoming</h3>
+          {upcomingBookings.length === 0 ? (
+            <p className="text-gray-700 mb-2">No upcoming bookings found.</p>
+          ) : (
+            upcomingBookings.map((b) => (
+              <div
+                key={b.booking_id}
+                className="grid grid-cols-3 gap-2 bg-white p-3 rounded-lg shadow hover:shadow-md mb-2 transition-shadow"
+              >
+                <div>
+                  <b>Station:</b> {b.station_name}
+                </div>
+                <div>
+                  <b>Start:</b> {new Date(b.start_time).toLocaleString()}
+                </div>
+                <div>
+                  <b>Status:</b>{" "}
+                  <span className="text-green-500">{b.status}</span>
+                </div>
+              </div>
+            ))
+          )}
+
+          <h3 className="text-gray-700 font-semibold mt-4 mb-2">📚 Past</h3>
+          {pastBookings.length === 0 ? (
+            <p className="text-gray-700 mb-2">No past bookings found.</p>
+          ) : (
+            pastBookings.map((b) => (
+              <div
+                key={b.booking_id}
+                className="grid grid-cols-3 gap-2 bg-white p-3 rounded-lg shadow hover:shadow-md mb-2 transition-shadow"
+              >
+                <div>
+                  <b>Station:</b> {b.station_name}
+                </div>
+                <div>
+                  <b>Start:</b> {new Date(b.start_time).toLocaleString()}
+                </div>
+                <div>
+                  <b>Status:</b> <span className="text-gray-500">{b.status}</span>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
       </Modal>
     </div>
   );
@@ -859,17 +1392,21 @@ export default function App() {
 
 
 
-//version 4 =>
+// electircPe
 
-// import { useEffect, useMemo, useState } from "react";
-// import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet";
-// import { api } from "./api";
-
-// const defaultLat = 18.5204;   // Pune
-// const defaultLon = 73.8567;
+// import React, { useState, useEffect, useMemo } from 'react';
+// import Header from './Components/Header.jsx';
+// import Footer from './Components/Footer.jsx';
+// import MapView from './Components/MapView.jsx';
+// // import { api } from './api'; // Ensure you have this or replace with actual fetch
+// import RoutingControl from './RoutingControl.jsx';
+// import BookingModal from './Components/BookingModel.jsx'; // Create this component similarly
+// import Modal from 'react-modal';
 
 // function toStation(item) {
 //   const e = item.entity ?? item;
+//   const queue = item.queue_length ?? e.queue_length ?? item.criteria?.[3] ?? 0;
+//   const avgMins = e.avg_session_mins ?? 30;
 //   return {
 //     id: e.id,
 //     name: e.name,
@@ -879,186 +1416,92 @@ export default function App() {
 //     price_per_kwh: e.price_per_kwh ?? item.criteria?.[1],
 //     power_kw: e.power_kw ?? item.criteria?.[2],
 //     rating: e.rating ?? item.criteria?.[4],
-//     queue_length: item.queue_length ?? e.queue_length ?? item.criteria?.[3] ?? 0,
+//     queue_length: queue,
 //     distance_km: item.distance_km ?? item.criteria?.[0],
 //     score: item.score,
-//     eta_mins: item.eta_mins ?? null,
-//     avg_session_mins: e.avg_session_mins ?? 30,
+//     eta_mins: queue * avgMins,
+//     avg_session_mins: avgMins,
 //   };
 // }
 
 // export default function App() {
-//   const [lat, setLat] = useState(defaultLat);
-//   const [lon, setLon] = useState(defaultLon);
-//   const [radius, setRadius] = useState(10);
-//   const [weights, setWeights] = useState({
-//     w_distance: 0.3, w_price: 0.2, w_power: 0.2, w_queue: 0.2, w_rating: 0.1,
-//   });
+//   const [lat, setLat] = useState(18.5204);
+//   const [lon, setLon] = useState(73.8567);
+//   const [radius, setRadius] = useState(5);
 //   const [stations, setStations] = useState([]);
 //   const [loading, setLoading] = useState(false);
-//   const [selected, setSelected] = useState(null);
+//   const [routeFrom, setRouteFrom] = useState(null);
+//   const [routeTo, setRouteTo] = useState(null);
+//   const [showBookingModal, setShowBookingModal] = useState(false);
+//   const [bookingStation, setBookingStation] = useState(null);
 
 //   const center = useMemo(() => [lat, lon], [lat, lon]);
 
-//   // ---------------- Fetch Ranked Stations ----------------
-//   async function fetchRanked() {
+//   useEffect(() => {
+//     if ("geolocation" in navigator) {
+//       navigator.geolocation.getCurrentPosition(
+//         (pos) => {
+//           setLat(pos.coords.latitude);
+//           setLon(pos.coords.longitude);
+//         },
+//         (err) => console.error("Error getting location:", err)
+//       );
+//     }
+//   }, []);
+
+//   useEffect(() => {
+//     fetchStations();
+//   }, [lat, lon, radius]);
+
+//   const fetchStations = async () => {
 //     setLoading(true);
 //     try {
 //       const { data } = await api.get("/stations/nearby", {
 //         params: { lat, lon, radius_km: radius },
 //       });
-//       setStations(data.map(toStation));
+//       setStations(Array.isArray(data) ? data.map(toStation) : []);
 //     } catch (err) {
 //       console.error(err);
-//       alert("Failed to fetch stations. Check backend logs.");
+//       alert("Failed to fetch stations.");
 //     } finally {
 //       setLoading(false);
 //     }
-//   }
+//   };
 
-//   useEffect(() => {
-//     fetchRanked();
-//   }, []);
+//   const getDirections = (station) => {
+//     if (navigator.geolocation) {
+//       navigator.geolocation.getCurrentPosition((pos) => {
+//         setRouteFrom([pos.coords.latitude, pos.coords.longitude]);
+//         setRouteTo([station.latitude, station.longitude]);
+//       });
+//     } else {
+//       alert("Please allow location access.");
+//     }
+//   };
 
-//   // ---------------- Booking Modal ----------------
-//   const [bookingModal, setBookingModal] = useState(false);
-//   const [bookingStation, setBookingStation] = useState(null);
-//   const [form, setForm] = useState({
-//     user_id: "",
-//     connector_type: "",
-//     start_time: "",
-//     end_time: "",
-//   });
-//   const [message, setMessage] = useState("");
-
-//   const openBooking = (station) => {
+//   const openBookingModal = (station) => {
 //     setBookingStation(station);
-//     const now = new Date();
-//     const defaultEnd = new Date(now.getTime() + (station.avg_session_mins ?? 30) * 60000);
-//     setForm({
-//       user_id: "",
-//       connector_type: "",
-//       start_time: now.toISOString().slice(0,16),
-//       end_time: defaultEnd.toISOString().slice(0,16),
-//     });
-//     setMessage("");
-//     setBookingModal(true);
-//   };
-
-//   const closeBooking = () => {
-//     setBookingModal(false);
-//     setBookingStation(null);
-//   };
-
-//   const bookStation = async () => {
-//     if (!form.user_id || !form.connector_type || !form.start_time || !form.end_time) {
-//       alert("Please fill all fields");
-//       return;
-//     }
-//     try {
-//       const payload = {
-//         user_id: form.user_id,
-//         station_id: bookingStation.id,
-//         connector_type: form.connector_type,
-//         start_time: new Date(form.start_time).toISOString(),
-//         end_time: new Date(form.end_time).toISOString(),
-//         status: "reserved",
-//       };
-//       const { data } = await api.post("/bookings", payload);
-//       setMessage(`✅ Booking successful for ${data.user_id}! Reporting time: ${form.start_time}. Your booking ID: ${data.id}`);
-//       fetchRanked();
-//     } catch (err) {
-//       console.error("Booking error:", err);
-//       setMessage("❌ Failed to book station. Try again.");
-//     }
+//     setShowBookingModal(true);
 //   };
 
 //   return (
-//     <div style={{ display: "grid", gridTemplateColumns: "380px 1fr", height: "100vh" }}>
-//       {/* LEFT PANEL */}
-//       <div style={{ padding: 16, borderRight: "1px solid #eee", overflow: "auto" }}>
-//         <h2>⚡ EV Station Finder</h2>
-
-//         <div style={{ marginBottom: 12 }}>
-//           <label>Latitude
-//             <input value={lat} onChange={e => setLat(Number(e.target.value))} />
-//           </label>
-//           <br />
-//           <label>Longitude
-//             <input value={lon} onChange={e => setLon(Number(e.target.value))} />
-//           </label>
-//           <br />
-//           <label>Radius (km)
-//             <input value={radius} onChange={e => setRadius(Number(e.target.value))} type="number" min="1" />
-//           </label>
-//           <br />
-//           <button onClick={fetchRanked} disabled={loading}>
-//             {loading ? "Loading..." : "🔍 Find Stations"}
-//           </button>
-//         </div>
-
-//         <hr />
-
-//         <h3>📍 Stations ({stations.length})</h3>
-//         {stations.map(s => (
-//           <div key={s.id} style={{ border: "1px solid #ddd", padding: 8, margin: 5, borderRadius: 8 }}>
-//             <b>{s.name}</b> - Queue: {s.queue_length ?? 0}<br />
-//             {s.distance_km && <span>{s.distance_km.toFixed(2)} km away</span>}<br />
-//             Price: {s.price_per_kwh ?? "-"} /kWh · Power: {s.power_kw ?? "-"} kW · ⭐ {s.rating ?? "-"}<br />
-//             <button onClick={() => openBooking(s)}>Book</button>
-//           </div>
-//         ))}
-//       </div>
-
-//       {/* MAP */}
-//       <div>
-//         <MapContainer center={center} zoom={12} style={{ height: "100%", width: "100%" }}>
-//           <TileLayer
-//             attribution='&copy; OpenStreetMap'
-//             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-//           />
-//           <Marker position={center}>
-//             <Popup>Your Location</Popup>
-//           </Marker>
-//           {stations.map(s => (
-//             <Marker key={s.id} position={[s.latitude, s.longitude]}>
-//               <Popup>
-//                 <b>{s.name}</b><br />
-//                 Queue: {s.queue_length ?? 0}<br />
-//                 Price: {s.price_per_kwh ?? "-"} /kWh<br />
-//                 Power: {s.power_kw ?? "-"} kW<br />
-//                 ⭐ {s.rating ?? "-"}<br />
-//               </Popup>
-//             </Marker>
-//           ))}
-//         </MapContainer>
-//       </div>
-
-//       {/* BOOKING MODAL */}
-//       {bookingModal && (
-//         <div style={{
-//           position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
-//           background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center"
-//         }}>
-//           <div style={{ background: "white", padding: 20, borderRadius: 10, minWidth: 300 }}>
-//             <h3>Book: {bookingStation.name}</h3>
-//             <label>Username:
-//               <input value={form.user_id} onChange={e => setForm({...form, user_id: e.target.value})} />
-//             </label><br />
-//             <label>Connector Type:
-//               <input value={form.connector_type} onChange={e => setForm({...form, connector_type: e.target.value})} />
-//             </label><br />
-//             <label>Start Time:
-//               <input type="datetime-local" value={form.start_time} onChange={e => setForm({...form, start_time: e.target.value})} />
-//             </label><br />
-//             <label>End Time:
-//               <input type="datetime-local" value={form.end_time} onChange={e => setForm({...form, end_time: e.target.value})} />
-//             </label><br /><br />
-//             <button onClick={bookStation} style={{ marginRight: 8 }}>Confirm</button>
-//             <button onClick={closeBooking}>Cancel</button>
-//             {message && <div style={{ marginTop: 10 }}>{message}</div>}
-//           </div>
-//         </div>
+//     <div className="min-h-screen flex flex-col bg-gray-50">
+//       <Header fetchStations={fetchStations} />
+//       <MapView 
+//         stations={stations} 
+//         openBookingModal={openBookingModal} 
+//         routeFrom={routeFrom} 
+//         routeTo={routeTo} 
+//         center={center}
+//       />
+//       <Footer getDirections={() => { if(stations.length) getDirections(stations[0]); }} />
+      
+//       {bookingStation && (
+//         <BookingModal
+//           isOpen={showBookingModal}
+//           onClose={() => setShowBookingModal(false)}
+//           station={bookingStation}
+//         />
 //       )}
 //     </div>
 //   );
