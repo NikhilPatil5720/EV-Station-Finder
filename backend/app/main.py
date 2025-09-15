@@ -1219,10 +1219,38 @@ def update_status(payload: StatusUpdate, db: Session = Depends(get_db)):
     db.refresh(st)
     return {"message": "Queue updated", "station_id": payload.station_id, "queue_length": payload.queue_length}
 
+# @app.get("/stations/nearby")
+# def nearby_stations(lat: float, lon: float, radius_km: float = 5.0, db: Session = Depends(get_db)):
+#     out = []
+#     stations = db.query(models.Station).all()
+#     for s in stations:
+#         d = haversine_km(lat, lon, s.latitude, s.longitude)
+#         if d <= radius_km:
+#             st = db.query(models.StationStatus).filter(models.StationStatus.station_id == s.id).first()
+#             out.append({
+#                 "id": s.id,
+#                 "name": s.name,
+#                 "provider": s.provider,
+#                 "latitude": s.latitude,
+#                 "longitude": s.longitude,
+#                 "distance_km": round(d, 3),
+#                 "price_per_kwh": s.price_per_kwh,
+#                 "power_kw": s.power_kw,
+#                 "rating": s.rating,
+#                 "queue_length": st.queue_length if st else 0,
+#                 "avg_session_mins": s.avg_session_mins,
+#             })
+#     return sorted(out, key=lambda x: x["distance_km"])
+
+
+
+# improve version if no station found auto ingest station in db
 @app.get("/stations/nearby")
 def nearby_stations(lat: float, lon: float, radius_km: float = 5.0, db: Session = Depends(get_db)):
     out = []
     stations = db.query(models.Station).all()
+    
+    # Step 1: Find stations from local DB
     for s in stations:
         d = haversine_km(lat, lon, s.latitude, s.longitude)
         if d <= radius_km:
@@ -1240,7 +1268,57 @@ def nearby_stations(lat: float, lon: float, radius_km: float = 5.0, db: Session 
                 "queue_length": st.queue_length if st else 0,
                 "avg_session_mins": s.avg_session_mins,
             })
+
+    # Step 2: If no stations in DB, auto-ingest from external API
+    if not out:
+        data = fetch_stations(lat, lon)
+        stations_added = []
+        for item in data:
+            try:
+                station = models.Station(
+                    name=item["AddressInfo"]["Title"],
+                    latitude=item["AddressInfo"]["Latitude"],
+                    longitude=item["AddressInfo"]["Longitude"],
+                    price_per_kwh=20.0,
+                    power_kw=50.0,
+                    rating=4.0,
+                    num_chargers=3,
+                    avg_session_mins=30
+                )
+                db.add(station)
+                db.commit()
+                db.refresh(station)
+
+                st_status = models.StationStatus(
+                    station_id=station.id,
+                    available_ports=station.num_chargers,
+                    queue_length=0
+                )
+                db.add(st_status)
+                db.commit()
+
+                d = haversine_km(lat, lon, station.latitude, station.longitude)
+                stations_added.append({
+                    "id": station.id,
+                    "name": station.name,
+                    "provider": station.provider,
+                    "latitude": station.latitude,
+                    "longitude": station.longitude,
+                    "distance_km": round(d, 3),
+                    "price_per_kwh": station.price_per_kwh,
+                    "power_kw": station.power_kw,
+                    "rating": station.rating,
+                    "queue_length": st_status.queue_length,
+                    "avg_session_mins": station.avg_session_mins,
+                })
+            except Exception as e:
+                print(f"[ERROR] Failed to ingest station: {e}")
+
+        out = stations_added
+
+    # Step 3: Return the result sorted by distance
     return sorted(out, key=lambda x: x["distance_km"])
+
 
 # ---------- Queue Simulation ----------
 def release_port_after_time(station_id: int, mins: int):
@@ -1335,59 +1413,39 @@ def erlang_c(lmbda, mu, c):
 
 # new change m/m/c
 from datetime import datetime
+from dateutil.parser import parse as parse_dt  # pip install python-dateutil
 
 def mmc_wait_time_with_queue(station_id: int, db: Session) -> float:
-    """
-    Queue-aware expected wait using actual booking end times.
-    Returns expected wait in minutes for the next user arriving now.
-    """
     st = db.query(models.StationStatus).filter(models.StationStatus.station_id == station_id).first()
     s = db.query(models.Station).filter(models.Station.id == station_id).first()
     if not st or not s:
         return 0.0
 
-    now = datetime.utcnow()
+    now = datetime.utcnow().replace(tzinfo=timezone.utc)
     num_chargers = s.num_chargers
 
-    ongoing_bookings = db.query(models.Booking).filter(
-        models.Booking.station_id == station_id,
-        models.Booking.end_time > now
-    ).order_by(models.Booking.end_time).all()
+    ongoing_bookings = []
+    for b in db.query(models.Booking).filter(models.Booking.station_id == station_id).all():
+        try:
+            end_dt = isoparse(str(b.end_time))
+            if end_dt.tzinfo is None:
+                end_dt = end_dt.replace(tzinfo=timezone.utc)
+            if end_dt > now:
+                ongoing_bookings.append(end_dt)
+        except Exception:
+            continue
 
-    if len(ongoing_bookings) < num_chargers:
+    ongoing_bookings.sort()
+
+    if len(ongoing_bookings) <= num_chargers:
         return 0.0
 
-    end_times = [b.end_time for b in ongoing_bookings]
-    end_times.sort()
-
-    waiting_position = max(0, len(ongoing_bookings) - num_chargers)
-    next_free_time = end_times[waiting_position] if end_times else now
+    waiting_position = len(ongoing_bookings) - num_chargers
+    next_free_time = ongoing_bookings[waiting_position - 1]  # zero-indexed
 
     expected_wait = (next_free_time - now).total_seconds() / 60.0
     return max(0.0, round(expected_wait, 1))
 
-
-@app.get("/wait-time/{station_id}")
-def wait_time(station_id: int, db: Session = Depends(get_db)):
-    # Fetch station
-    s = db.query(models.Station).filter(models.Station.id == station_id).first()
-    if not s:
-        raise HTTPException(404, "Station not found")
-
-    # Fetch queue status
-    st = db.query(models.StationStatus).filter(models.StationStatus.station_id == station_id).first()
-    queue_len = st.queue_length if st else 0
-
-    # Compute queue-aware expected wait
-    wq_mins = mmc_wait_time_with_queue(station_id, db)  # NEW
-
-    return {
-        "station_id": station_id,
-        "num_chargers": s.num_chargers,
-        "avg_session_mins": s.avg_session_mins,
-        "queue_length_now": queue_len,
-        "expected_wait_minutes": round(wq_mins, 1)
-    }
 
 
 # ---------- Seed Demo ----------
@@ -1452,6 +1510,45 @@ def my_bookings_split(user_id: str, db: Session = Depends(get_db)):
     return {"upcoming": upcoming, "past": past}
 
 # ---------- Ranked Stations ----------
+# @app.get("/ranked-stations")
+# def ranked_stations(
+#     lat: float,
+#     lon: float,
+#     radius_km: float = 10.0,
+#     w_distance: float = 0.3,
+#     w_price: float = 0.2,
+#     w_power: float = 0.2,
+#     w_queue: float = 0.2,
+#     w_wait: float = 0.1,  # Add this missing parameter
+#     w_rating: float = 0.1,
+#     db: Session = Depends(get_db)
+# ):
+#     stations = db.query(models.Station).all()
+#     ranked = []
+#     for s in stations:
+#         st = db.query(models.StationStatus).filter(models.StationStatus.station_id == s.id).first()
+#         queue_len = st.queue_length if st else 0
+#         dist = haversine_km(lat, lon, s.latitude, s.longitude)
+#         if dist > radius_km:
+#             continue
+
+#         score = (
+#             w_distance * (1 / (1 + dist)) +
+#             w_price * (1 / (1 + s.price_per_kwh)) +
+#             w_power * s.power_kw +
+#             w_queue * (1 / (1 + queue_len)) +
+#             w_rating * s.rating
+#         )
+#         ranked.append({
+#             "entity": s,
+#             "distance_km": dist,
+#             "queue_length": queue_len,
+#             "score": score
+#         })
+#     ranked.sort(key=lambda x: x["score"], reverse=True)
+#     return ranked
+
+
 @app.get("/ranked-stations")
 def ranked_stations(
     lat: float,
@@ -1461,6 +1558,7 @@ def ranked_stations(
     w_price: float = 0.2,
     w_power: float = 0.2,
     w_queue: float = 0.2,
+    w_wait: float = 0.1,
     w_rating: float = 0.1,
     db: Session = Depends(get_db)
 ):
@@ -1470,26 +1568,42 @@ def ranked_stations(
         st = db.query(models.StationStatus).filter(models.StationStatus.station_id == s.id).first()
         queue_len = st.queue_length if st else 0
         dist = haversine_km(lat, lon, s.latitude, s.longitude)
-        if dist > radius_km:
+        if dist - radius_km > 1e-6:
             continue
+
+        expected_wait = mmc_wait_time_with_queue(s.id, db)
 
         score = (
             w_distance * (1 / (1 + dist)) +
             w_price * (1 / (1 + s.price_per_kwh)) +
             w_power * s.power_kw +
             w_queue * (1 / (1 + queue_len)) +
+            w_wait * (1 / (1 + expected_wait)) +
             w_rating * s.rating
         )
         ranked.append({
             "entity": s,
             "distance_km": dist,
             "queue_length": queue_len,
+            "expected_wait_mins": expected_wait,
             "score": score
         })
     ranked.sort(key=lambda x: x["score"], reverse=True)
-    return ranked
 
-
+    return [{
+        "id": item["entity"].id,
+        "name": item["entity"].name,
+        "provider": item["entity"].provider,
+        "latitude": item["entity"].latitude,
+        "longitude": item["entity"].longitude,
+        "price_per_kwh": item["entity"].price_per_kwh,
+        "power_kw": item["entity"].power_kw,
+        "rating": item["entity"].rating,
+        "queue_length": item["queue_length"],
+        "distance_km": round(item["distance_km"], 3),
+        "expected_wait_mins": round(item["expected_wait_mins"], 1),
+        "score": round(item["score"], 6)
+    } for item in ranked]
 
 
 # this is new one for testing
@@ -1644,23 +1758,54 @@ def recommendations_mcdm(
     return ranked[:max(1, top_n)]
 
 # ---------- Queue-aware schedule suggestion ----------
+# @app.get("/schedule-suggestion/{station_id}")
+# def schedule_suggestion(station_id: int, db: Session = Depends(get_db)):
+#     # Fetch station
+#     s = db.query(models.Station).filter(models.Station.id == station_id).first()
+#     if not s:
+#         raise HTTPException(404, "Station not found")
+
+#     # Fetch queue status
+#     st = db.query(models.StationStatus).filter(models.StationStatus.station_id == station_id).first()
+#     queue_len = st.queue_length if st else 0
+
+#     # Queue-aware expected wait
+#     wq_mins = mmc_wait_time_with_queue(station_id, db)  # NEW
+
+#     # Suggested start time
+#     now = datetime.utcnow()
+#     suggested_start = now if wq_mins <= 0 else (now + timedelta(minutes=float(wq_mins)))
+
+#     return {
+#         "station_id": station_id,
+#         "queue_length_now": queue_len,
+#         "num_chargers": s.num_chargers,
+#         "avg_session_mins": s.avg_session_mins,
+#         "expected_wait_minutes": round(wq_mins, 1),
+#         "suggested_start_utc": suggested_start.isoformat() + "Z"
+#     }
+
+
+
+
+
+
+
+from datetime import datetime, timedelta, timezone
+
 @app.get("/schedule-suggestion/{station_id}")
 def schedule_suggestion(station_id: int, db: Session = Depends(get_db)):
-    # Fetch station
     s = db.query(models.Station).filter(models.Station.id == station_id).first()
     if not s:
         raise HTTPException(404, "Station not found")
 
-    # Fetch queue status
     st = db.query(models.StationStatus).filter(models.StationStatus.station_id == station_id).first()
     queue_len = st.queue_length if st else 0
 
-    # Queue-aware expected wait
-    wq_mins = mmc_wait_time_with_queue(station_id, db)  # NEW
+    now = datetime.utcnow().replace(tzinfo=timezone.utc)
+    wq_mins = mmc_wait_time_with_queue(station_id, db)
 
-    # Suggested start time
-    now = datetime.utcnow()
-    suggested_start = now if wq_mins <= 0 else (now + timedelta(minutes=float(wq_mins)))
+    suggested_start = now if wq_mins <= 0 else (now + timedelta(minutes=wq_mins))
 
     return {
         "station_id": station_id,
@@ -1668,19 +1813,8 @@ def schedule_suggestion(station_id: int, db: Session = Depends(get_db)):
         "num_chargers": s.num_chargers,
         "avg_session_mins": s.avg_session_mins,
         "expected_wait_minutes": round(wq_mins, 1),
-        "suggested_start_utc": suggested_start.isoformat() + "Z"
+        "suggested_start_utc": suggested_start.isoformat()
     }
-
-
-
-
-
-
-
-
-
-
-
 
 
 
