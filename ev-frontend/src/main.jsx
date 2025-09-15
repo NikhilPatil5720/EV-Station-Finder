@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App.jsx";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
+import './index.css';
 
 // Fix default Leaflet marker icons in Vite
 delete L.Icon.Default.prototype._getIconUrl;
