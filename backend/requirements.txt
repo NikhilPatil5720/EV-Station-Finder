@@ -6,3 +6,5 @@ geoalchemy2
 pydantic
 alembic
 python-dotenv
+requests
+geopy

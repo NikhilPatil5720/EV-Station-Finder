@@ -935,19 +935,20 @@ function toStation(item) {
   const avgMins = e.avg_session_mins ?? 30;
 
   return {
-    id: e.id,
-    name: e.name,
-    provider: e.provider,
-    latitude: e.latitude,
-    longitude: e.longitude,
-    price_per_kwh: e.price_per_kwh ?? item.criteria?.[1],
-    power_kw: e.power_kw ?? item.criteria?.[2],
-    rating: e.rating ?? item.criteria?.[4],
+    id: e.id ?? item.id,
+    name: e.name ?? item.name,
+    provider: e.provider ?? item.provider,
+    latitude: e.latitude ?? item.latitude,
+    longitude: e.longitude ?? item.longitude,
+    price_per_kwh: e.price_per_kwh ?? item.price_per_kwh ?? item.criteria?.[1],
+    power_kw: e.power_kw ?? item.power_kw ?? item.criteria?.[2],
+    rating: e.rating ?? item.rating ?? item.criteria?.[4],
     queue_length: queue,
     distance_km: item.distance_km ?? item.criteria?.[0],
     score: item.score,
-    eta_mins: queue * avgMins,
-    avg_session_mins: avgMins
+    eta_mins: queue * avgMins, // Simple fallback calculation
+    avg_session_mins: avgMins,
+    expected_wait_mins: item.expected_wait_mins ?? (queue * avgMins) // Prefer backend calculation, fallback to simple
   };
 }
 
@@ -979,6 +980,15 @@ export default function App() {
     wait: 0.03,
     rating: 0.02,
   });
+
+  // Geocoding states
+  const [cityInput, setCityInput] = useState("");
+  const [geocodeLoading, setGeocodeLoading] = useState(false);
+  const [showCityInput, setShowCityInput] = useState(false);
+
+  // Booking confirmation modal states
+  const [showConfirmationModal, setShowConfirmationModal] = useState(false);
+  const [confirmationData, setConfirmationData] = useState(null);
 
   function getDirections(station) {
     if (navigator.geolocation) {
@@ -1023,10 +1033,98 @@ export default function App() {
       const { data } = await api.get("/stations/nearby", {
         params: { lat, lon, radius_km: radius },
       });
-      setStations(Array.isArray(data) ? data.map(toStation) : []);
+      
+      // Remove duplicates by creating a Map with unique keys
+      const uniqueStations = new Map();
+      const rawStations = Array.isArray(data) ? data.map(toStation) : [];
+      
+      rawStations.forEach(station => {
+        const key = `${station.name}-${station.latitude}-${station.longitude}`;
+        if (!uniqueStations.has(key)) {
+          uniqueStations.set(key, station);
+        }
+      });
+      
+      // Sort stations by score (highest to lowest) if scores are available
+      const sortedStations = Array.from(uniqueStations.values()).sort((a, b) => {
+        const scoreA = a.score || 0;
+        const scoreB = b.score || 0;
+        return scoreB - scoreA; // Descending order (highest score first)
+      });
+      
+      setStations(sortedStations);
     } catch (err) {
       console.error(err);
       alert("Failed to fetch stations.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function refreshSingleStation(stationId) {
+    try {
+      const { data } = await api.get(`/station-status/${stationId}`);
+      setStations(prevStations => 
+        prevStations.map(station => {
+          if (station.id === stationId) {
+            // Only update if server value is higher than current (prevent going backwards)
+            const serverQueue = data.queue_length || 0;
+            const currentQueue = station.queue_length || 0;
+            return {
+              ...station, 
+              queue_length: Math.max(serverQueue, currentQueue)
+            };
+          }
+          return station;
+        })
+      );
+      console.log(`Verified queue for station ${stationId} with server`);
+    } catch (err) {
+      console.warn("Could not refresh single station:", err);
+    }
+  }
+
+  async function applyFilters() {
+    if (!stations.length) return; // No stations to filter
+    
+    setLoading(true);
+    try {
+      const { data } = await api.get("/ranked-stations", {
+        params: { 
+          lat, 
+          lon, 
+          radius_km: radius,
+          w_distance: weights.distance,
+          w_price: weights.price,
+          w_power: weights.power,
+          w_queue: weights.queue,
+          w_wait: weights.wait,
+          w_rating: weights.rating,
+        },
+      });
+      
+      // Remove duplicates by creating a Map with unique keys
+      const uniqueStations = new Map();
+      const rawStations = Array.isArray(data) ? data.map(toStation) : [];
+      
+      rawStations.forEach(station => {
+        const key = `${station.name}-${station.latitude}-${station.longitude}`;
+        if (!uniqueStations.has(key)) {
+          uniqueStations.set(key, station);
+        }
+      });
+      
+      // Sort stations by score (highest to lowest)
+      const sortedStations = Array.from(uniqueStations.values()).sort((a, b) => {
+        const scoreA = a.score || 0;
+        const scoreB = b.score || 0;
+        return scoreB - scoreA; // Descending order (highest score first)
+      });
+      
+      setStations(sortedStations);
+    } catch (err) {
+      console.warn("Filter ranking failed, keeping original order:", err);
+      // Keep the existing stations if filtering fails
     } finally {
       setLoading(false);
     }
@@ -1039,10 +1137,53 @@ export default function App() {
 
   async function handleBooking(payload) {
     try {
-      await api.post("/bookings", payload);
-      alert(`Booking successful!\nReport at: ${new Date(payload.start_time).toLocaleString()}`);
-      fetchStations();
+      console.log("Booking started for station:", payload.station_id);
+      
+      const response = await api.post("/bookings", payload);
+      const bookingData = response.data;
+      
+      // Calculate booking duration for user info
+      const duration = payload.end_time && payload.start_time 
+        ? Math.round((new Date(payload.end_time) - new Date(payload.start_time)) / (1000 * 60))
+        : 30; // default 30 minutes
+      
+      // Immediately update the local station queue AND ETA for instant feedback
+      setStations(prevStations => {
+        const updated = prevStations.map(station => {
+          if (station.id === payload.station_id) {
+            const newQueue = (station.queue_length || 0) + 1;
+            const avgMins = station.avg_session_mins || 30;
+            return { 
+              ...station, 
+              queue_length: newQueue,
+              expected_wait_mins: newQueue * avgMins // Update ETA immediately
+            };
+          }
+          return station;
+        });
+        console.log("Queue and ETA updated immediately for station", payload.station_id);
+        return updated;
+      });
+
+      // Find the station details for the confirmation
+      const station = stations.find(s => s.id === payload.station_id);
+      const newQueue = (station?.queue_length || 0) + 1;
+      const estimatedWaitTime = newQueue * (station?.avg_session_mins || 30);
+      
+      // Set confirmation data
+      setConfirmationData({
+        bookingId: bookingData.id,
+        stationName: station?.name || "Unknown Station",
+        userName: payload.user_id || "User",
+        eta: estimatedWaitTime,
+        duration: duration,
+        startTime: payload.start_time,
+        endTime: payload.end_time
+      });
+      
       setShowBookingModal(false);
+      setShowConfirmationModal(true);
+      
     } catch (err) {
       console.error("Booking failed:", err.response || err);
       alert("Failed to book station. Check console.");
@@ -1066,6 +1207,37 @@ export default function App() {
         setLat(pos.coords.latitude);
         setLon(pos.coords.longitude);
       });
+    }
+  }
+
+  // Geocoding function to convert city/state to coordinates
+  async function handleGeocoding() {
+    if (!cityInput.trim()) {
+      alert("Please enter a city or state name");
+      return;
+    }
+
+    setGeocodeLoading(true);
+    try {
+      const { data } = await api.get("/geocode", {
+        params: { location: cityInput.trim() },
+      });
+
+      if (data.success) {
+        setLat(data.latitude);
+        setLon(data.longitude);
+        setCityInput(""); // Clear input after success
+        alert(`Location found: ${data.display_name}`);
+        // Automatically fetch stations for the new location
+        setTimeout(fetchStations, 500);
+      } else {
+        alert(`Location not found: ${data.error}\n\n${data.suggestion || ""}`);
+      }
+    } catch (err) {
+      console.error("Geocoding failed:", err);
+      alert("Failed to find location. Please check your internet connection and try again.");
+    } finally {
+      setGeocodeLoading(false);
     }
   }
 
@@ -1108,6 +1280,51 @@ export default function App() {
         </button>
 
         <div className="grid gap-3 mb-4">
+          {/* City/State Input Section */}
+          <div className="bg-blue-50 p-3 rounded-lg border border-blue-200">
+            <button
+              onClick={() => setShowCityInput(!showCityInput)}
+              className="w-full py-2 px-3 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors font-semibold"
+            >
+              {showCityInput ? "🌐 Hide City/State Input" : "🌐 Enter City or State"}
+            </button>
+            
+            {showCityInput && (
+              <div className="mt-3 space-y-2">
+                <label className="flex flex-col text-gray-700 font-medium">
+                  City, State or Location
+                  <input
+                    value={cityInput}
+                    onChange={(e) => setCityInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        handleGeocoding();
+                      }
+                    }}
+                    placeholder="e.g., Mumbai, India or New York, NY"
+                    className="mt-1 p-2 rounded-lg border border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  />
+                </label>
+                <button
+                  onClick={handleGeocoding}
+                  disabled={geocodeLoading || !cityInput.trim()}
+                  className={`w-full py-2 px-3 rounded-lg text-white font-semibold transition-colors ${
+                    geocodeLoading || !cityInput.trim()
+                      ? "bg-gray-400 cursor-not-allowed"
+                      : "bg-blue-600 hover:bg-blue-700"
+                  }`}
+                >
+                  {geocodeLoading ? "🔍 Finding Location..." : "📍 Find & Set Location"}
+                </button>
+                <p className="text-xs text-gray-600">
+                  Examples: "Mumbai, India", "New York, NY", "Los Angeles", "Paris, France"
+                </p>
+              </div>
+            )}
+          </div>
+
+          <hr className="border-gray-300" />
+
           <label className="flex flex-col text-gray-700 font-medium">
             Latitude
             <input
@@ -1153,6 +1370,33 @@ export default function App() {
           </button>
 
           <button
+            onClick={async () => {
+              try {
+                const response = await api.post("/cleanup-duplicates");
+                alert(response.data.message);
+                fetchStations(); // Refresh stations after cleanup
+              } catch (err) {
+                console.error("Cleanup failed:", err);
+                alert("Failed to cleanup duplicates");
+              }
+            }}
+            className="py-2 px-3 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-colors"
+          >
+            🧹 Remove Duplicates
+          </button>
+
+          <button
+            onClick={() => {
+              console.log("Manual refresh requested");
+              fetchStations();
+            }}
+            disabled={loading}
+            className={`py-2 px-3 rounded-lg text-white font-semibold transition-colors ${loading ? "bg-gray-400 cursor-not-allowed" : "bg-green-500 hover:bg-green-600"}`}
+          >
+            🔄 Refresh
+          </button>
+
+          <button
             onClick={fetchRecommendations}
             className="py-2 px-3 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-semibold transition-colors"
           >
@@ -1169,11 +1413,11 @@ export default function App() {
 
         {showFilters && (
           <div className="bg-white p-3 rounded-lg shadow-md mb-4">
-            <h4 className="font-semibold mb-2 text-gray-800">⚙ Preferences</h4>
+            <h4 className="font-semibold mb-2 text-gray-800">⚙ Preferences {loading && <span className="text-sm text-blue-500">(Updating...)</span>}</h4>
             {Object.keys(weights).map((key) => (
               <div key={key} className="mb-2">
                 <label className="flex flex-col text-gray-700 font-medium">
-                  {key} ({weights[key]})
+                  {key} ({weights[key].toFixed(2)})
                   <input
                     type="range"
                     min="0"
@@ -1186,6 +1430,13 @@ export default function App() {
                 </label>
               </div>
             ))}
+            <button
+              onClick={applyFilters}
+              disabled={loading || !stations.length}
+              className="mt-2 w-full py-2 px-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:bg-gray-400 transition-colors"
+            >
+              🔄 Apply Filters
+            </button>
           </div>
         )}
 
@@ -1206,7 +1457,7 @@ export default function App() {
                   <div className="text-sm mt-2 text-gray-700">
                     {s.distance_km?.toFixed(2)} km · ₹{s.price_per_kwh}/kWh · {s.power_kw} kW · ⭐ {s.rating ?? "-"}
                     <br />
-                    Queue: {s.queue_length ?? 0} · ETA: {s.eta_mins ?? "N/A"} mins
+                    Queue: {s.queue_length ?? 0} · ETA: {s.expected_wait_mins ?? s.eta_mins ?? "N/A"} mins
                   </div>
                   <div className="flex flex-col gap-2 mt-3">
                     <button
@@ -1246,7 +1497,8 @@ export default function App() {
               <div className="text-sm mt-2 text-gray-700">
                 {s.distance_km?.toFixed(2)} km · ₹{s.price_per_kwh}/kWh · {s.power_kw} kW · ⭐ {s.rating ?? "-"}
                 <br />
-                Queue: {s.queue_length ?? 0} · ETA: {s.eta_mins ?? "N/A"} mins
+                <span className="font-semibold">Queue: {s.queue_length ?? 0}</span> · ETA: {s.expected_wait_mins ?? s.eta_mins ?? "N/A"} mins
+                {s.score && <span className="text-blue-600"> · Score: {s.score.toFixed(3)}</span>}
               </div>
               <div className="flex flex-col gap-2 mt-3">
                 <button
@@ -1319,7 +1571,7 @@ export default function App() {
         onRequestClose={() => setShowBookingsModal(false)}
         contentLabel="My Bookings"
         className="outline-none"
-        overlayClassName="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-[9999]"
+        overlayClassName="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-[9999] p-4"
         style={{
           content: {
             position: "relative",
@@ -1327,59 +1579,194 @@ export default function App() {
             padding: "0",
             border: "none",
             borderRadius: "12px",
+            maxWidth: "90vw",
+            maxHeight: "90vh",
             width: "600px",
             background: "transparent",
+            overflow: "hidden"
           },
         }}
       >
-        <div className="bg-gray-50 rounded-xl p-6 shadow-lg">
-          <h2 className="text-center text-2xl font-bold text-blue-600 mb-4">📋 My Bookings</h2>
+        <div className="bg-gray-50 rounded-xl p-6 shadow-lg max-h-full overflow-y-auto">
+          <div className="flex justify-between items-center mb-4">
+            <h2 className="text-2xl font-bold text-blue-600">📋 My Bookings</h2>
+            <button
+              onClick={() => setShowBookingsModal(false)}
+              className="text-gray-500 hover:text-gray-700 text-2xl font-bold leading-none"
+            >
+              ×
+            </button>
+          </div>
           <hr className="mb-4" />
 
           <h3 className="text-green-600 font-semibold mb-2">🔔 Upcoming</h3>
-          {upcomingBookings.length === 0 ? (
-            <p className="text-gray-700 mb-2">No upcoming bookings found.</p>
-          ) : (
-            upcomingBookings.map((b) => (
-              <div
-                key={b.booking_id}
-                className="grid grid-cols-3 gap-2 bg-white p-3 rounded-lg shadow hover:shadow-md mb-2 transition-shadow"
-              >
-                <div>
-                  <b>Station:</b> {b.station_name}
+          <div className="max-h-48 overflow-y-auto mb-4">
+            {upcomingBookings.length === 0 ? (
+              <p className="text-gray-700 mb-2">No upcoming bookings found.</p>
+            ) : (
+              upcomingBookings.map((b) => (
+                <div
+                  key={b.booking_id}
+                  className="bg-white p-3 rounded-lg shadow hover:shadow-md mb-2 transition-shadow"
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <div>
+                      <b>Station:</b> {b.station_name}
+                    </div>
+                    <div>
+                      <b>Start:</b> {new Date(b.start_time).toLocaleString()}
+                    </div>
+                    <div>
+                      <b>Status:</b>{" "}
+                      <span className="text-green-500">{b.status}</span>
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <b>Start:</b> {new Date(b.start_time).toLocaleString()}
+              ))
+            )}
+          </div>
+
+          <h3 className="text-gray-700 font-semibold mb-2">📚 Past</h3>
+          <div className="max-h-48 overflow-y-auto">
+            {pastBookings.length === 0 ? (
+              <p className="text-gray-700 mb-2">No past bookings found.</p>
+            ) : (
+              pastBookings.map((b) => (
+                <div
+                  key={b.booking_id}
+                  className="bg-white p-3 rounded-lg shadow hover:shadow-md mb-2 transition-shadow"
+                >
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    <div>
+                      <b>Station:</b> {b.station_name}
+                    </div>
+                    <div>
+                      <b>Start:</b> {new Date(b.start_time).toLocaleString()}
+                    </div>
+                    <div>
+                      <b>Status:</b> <span className="text-gray-500">{b.status}</span>
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <b>Status:</b>{" "}
-                  <span className="text-green-500">{b.status}</span>
+              ))
+            )}
+          </div>
+
+          <div className="mt-4 pt-4 border-t">
+            <button
+              onClick={() => setShowBookingsModal(false)}
+              className="w-full py-2 px-4 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors font-semibold"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Booking Confirmation Modal */}
+      <Modal
+        isOpen={showConfirmationModal}
+        onRequestClose={() => setShowConfirmationModal(false)}
+        contentLabel="Booking Confirmation"
+        className="outline-none"
+        overlayClassName="fixed inset-0 bg-black bg-opacity-70 flex items-center justify-center z-[9999] p-4"
+        style={{
+          content: {
+            position: "relative",
+            inset: "auto",
+            padding: "0",
+            border: "none",
+            borderRadius: "12px",
+            maxWidth: "95vw",
+            maxHeight: "85vh",
+            width: "400px",
+            background: "transparent",
+            overflow: "hidden"
+          },
+        }}
+      >
+        <div className="bg-white rounded-xl p-4 shadow-lg max-h-full overflow-y-auto">
+          {/* Header with Close Button */}
+          <div className="flex justify-between items-center mb-3">
+            <h2 className="text-lg font-bold text-green-600">🎉 Booking Confirmed!</h2>
+            <button
+              onClick={() => setShowConfirmationModal(false)}
+              className="text-gray-400 hover:text-gray-600 text-xl font-bold"
+            >
+              ×
+            </button>
+          </div>
+
+          {/* Success Icon */}
+          <div className="text-center mb-4">
+            <div className="mx-auto w-12 h-12 bg-green-500 rounded-full flex items-center justify-center mb-2">
+              <svg className="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7"></path>
+              </svg>
+            </div>
+            <p className="text-sm text-gray-600">Your EV charging slot is reserved!</p>
+          </div>
+
+          {/* Booking Details */}
+          {confirmationData && (
+            <div className="bg-gray-50 rounded-lg p-3 mb-4">
+              <h3 className="text-md font-semibold text-gray-800 mb-3 text-center">📋 Details</h3>
+              
+              <div className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-gray-600">ID:</span>
+                  <span className="font-bold text-blue-600">#{confirmationData.bookingId}</span>
+                </div>
+                
+                <div className="flex justify-between">
+                  <span className="text-gray-600">User:</span>
+                  <span className="font-medium">{confirmationData.userName}</span>
+                </div>
+                
+                <div className="flex justify-between">
+                  <span className="text-gray-600">Station:</span>
+                  <span className="font-medium text-right">{confirmationData.stationName}</span>
+                </div>
+                
+                <div className="flex justify-between">
+                  <span className="text-gray-600">ETA:</span>
+                  <span className="font-bold text-orange-600">{confirmationData.eta} mins</span>
+                </div>
+                
+                <div className="flex justify-between">
+                  <span className="text-gray-600">Start:</span>
+                  <span className="text-xs">{new Date(confirmationData.startTime).toLocaleString()}</span>
                 </div>
               </div>
-            ))
+            </div>
           )}
 
-          <h3 className="text-gray-700 font-semibold mt-4 mb-2">📚 Past</h3>
-          {pastBookings.length === 0 ? (
-            <p className="text-gray-700 mb-2">No past bookings found.</p>
-          ) : (
-            pastBookings.map((b) => (
-              <div
-                key={b.booking_id}
-                className="grid grid-cols-3 gap-2 bg-white p-3 rounded-lg shadow hover:shadow-md mb-2 transition-shadow"
-              >
-                <div>
-                  <b>Station:</b> {b.station_name}
-                </div>
-                <div>
-                  <b>Start:</b> {new Date(b.start_time).toLocaleString()}
-                </div>
-                <div>
-                  <b>Status:</b> <span className="text-gray-500">{b.status}</span>
-                </div>
-              </div>
-            ))
-          )}
+          {/* Compact Greeting */}
+          <div className="bg-green-50 rounded-lg p-3 mb-4 text-center">
+            <p className="text-sm text-gray-700">
+              <strong>Thank you!</strong> 🌟<br />
+              Drive green and have a great day! 🌱⚡
+            </p>
+          </div>
+
+          {/* Compact Action Buttons */}
+          <div className="flex gap-2">
+            <button
+              onClick={() => {
+                setShowConfirmationModal(false);
+                fetchMyBookings("DemoUser");
+              }}
+              className="flex-1 py-2 px-3 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors text-sm font-medium"
+            >
+              📄 My Bookings
+            </button>
+            <button
+              onClick={() => setShowConfirmationModal(false)}
+              className="flex-1 py-2 px-3 bg-green-500 text-white rounded-lg hover:bg-green-600 transition-colors text-sm font-medium"
+            >
+              ✅ Done
+            </button>
+          </div>
         </div>
       </Modal>
     </div>

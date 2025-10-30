@@ -1,0 +1,4 @@
+Metric,Value
+MAE,32.29
+RMSE,40.73
+Throughput (req/sec),27.71

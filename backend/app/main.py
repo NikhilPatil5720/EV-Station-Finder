@@ -1141,6 +1141,8 @@ from math import radians, sin, cos, asin, sqrt, factorial
 from datetime import datetime, timedelta
 import threading
 import time
+from geopy.geocoders import Nominatim
+from geopy.exc import GeocoderTimedOut, GeocoderServiceError
 
 from database import Base, engine, SessionLocal
 from ingest import fetch_stations
@@ -1179,6 +1181,28 @@ def haversine_km(lat1, lon1, lat2, lon2):
     a = sin(dlat/2)**2 + cos(radians(lat1))*cos(radians(lat2))*sin(dlon/2)**2
     c = 2 * asin(sqrt(a))
     return R * c
+
+# ---------- Cleanup duplicates ----------
+@app.post("/cleanup-duplicates")
+def cleanup_duplicates(db: Session = Depends(get_db)):
+    """Remove duplicate stations based on name and coordinates"""
+    stations = db.query(models.Station).all()
+    seen = set()
+    duplicates_removed = 0
+    
+    for station in stations:
+        key = (station.name, station.latitude, station.longitude)
+        if key in seen:
+            # This is a duplicate, remove it
+            db.query(models.StationStatus).filter(models.StationStatus.station_id == station.id).delete()
+            db.query(models.Booking).filter(models.Booking.station_id == station.id).delete()
+            db.delete(station)
+            duplicates_removed += 1
+        else:
+            seen.add(key)
+    
+    db.commit()
+    return {"message": f"Removed {duplicates_removed} duplicate stations"}
 
 # ---------- Stations ----------
 @app.post("/stations", response_model=schemas.StationOut)
@@ -1275,27 +1299,45 @@ def nearby_stations(lat: float, lon: float, radius_km: float = 5.0, db: Session 
         stations_added = []
         for item in data:
             try:
-                station = models.Station(
-                    name=item["AddressInfo"]["Title"],
-                    latitude=item["AddressInfo"]["Latitude"],
-                    longitude=item["AddressInfo"]["Longitude"],
-                    price_per_kwh=20.0,
-                    power_kw=50.0,
-                    rating=4.0,
-                    num_chargers=3,
-                    avg_session_mins=30
-                )
-                db.add(station)
-                db.commit()
-                db.refresh(station)
+                # Check if station already exists by name and coordinates
+                existing_station = db.query(models.Station).filter(
+                    models.Station.name == item["AddressInfo"]["Title"],
+                    models.Station.latitude == item["AddressInfo"]["Latitude"],
+                    models.Station.longitude == item["AddressInfo"]["Longitude"]
+                ).first()
+                
+                if existing_station:
+                    # Station already exists, use existing one
+                    station = existing_station
+                else:
+                    # Create new station
+                    station = models.Station(
+                        name=item["AddressInfo"]["Title"],
+                        latitude=item["AddressInfo"]["Latitude"],
+                        longitude=item["AddressInfo"]["Longitude"],
+                        price_per_kwh=20.0,
+                        power_kw=50.0,
+                        rating=4.0,
+                        num_chargers=3,
+                        avg_session_mins=30
+                    )
+                    db.add(station)
+                    db.commit()
+                    db.refresh(station)
 
-                st_status = models.StationStatus(
-                    station_id=station.id,
-                    available_ports=station.num_chargers,
-                    queue_length=0
-                )
-                db.add(st_status)
-                db.commit()
+                # Check if station status already exists
+                st_status = db.query(models.StationStatus).filter(
+                    models.StationStatus.station_id == station.id
+                ).first()
+                
+                if not st_status:
+                    st_status = models.StationStatus(
+                        station_id=station.id,
+                        available_ports=station.num_chargers,
+                        queue_length=0
+                    )
+                    db.add(st_status)
+                    db.commit()
 
                 d = haversine_km(lat, lon, station.latitude, station.longitude)
                 stations_added.append({
@@ -1363,6 +1405,15 @@ def create_booking(b: schemas.BookingCreate, background_tasks: BackgroundTasks, 
         st.queue_length += 1
         if st.available_ports > 0:
             st.available_ports -= 1
+        db.commit()
+    else:
+        # Create station status if it doesn't exist
+        st = models.StationStatus(
+            station_id=s.id,
+            queue_length=1,
+            available_ports=max(0, s.num_chargers - 1)
+        )
+        db.add(st)
         db.commit()
 
     # Determine minutes to hold the port = (end - start) fallback to avg_session_mins
@@ -1865,3 +1916,58 @@ def ingest_stations(lat: float, lon: float, db: Session = Depends(get_db)):
             print("⚠️ Skip station:", e)
     db.commit()
     return {"inserted": len(stations_added)}
+
+# ---------- Geocoding (City/State to Coordinates) ----------
+@app.get("/geocode")
+def geocode_location(location: str):
+    """
+    Convert a city/state name to latitude and longitude coordinates.
+    Examples: 'New York, NY', 'Los Angeles', 'Mumbai, India'
+    """
+    try:
+        # Initialize Nominatim geocoder
+        geolocator = Nominatim(user_agent="ev-station-finder")
+        
+        # Geocode the location
+        location_data = geolocator.geocode(location, timeout=10)
+        
+        if location_data:
+            return {
+                "success": True,
+                "location": location,
+                "latitude": location_data.latitude,
+                "longitude": location_data.longitude,
+                "display_name": location_data.address,
+                "raw": location_data.raw
+            }
+        else:
+            return {
+                "success": False,
+                "location": location,
+                "error": "Location not found",
+                "suggestion": "Try including country or state (e.g., 'Mumbai, India' or 'New York, NY')"
+            }
+    
+    except GeocoderTimedOut:
+        return {
+            "success": False,
+            "location": location,
+            "error": "Geocoding service timed out",
+            "suggestion": "Please try again"
+        }
+    
+    except GeocoderServiceError as e:
+        return {
+            "success": False,
+            "location": location,
+            "error": f"Geocoding service error: {str(e)}",
+            "suggestion": "Please try again later"
+        }
+    
+    except Exception as e:
+        return {
+            "success": False,
+            "location": location,
+            "error": f"Unexpected error: {str(e)}",
+            "suggestion": "Please check your input and try again"
+        }
